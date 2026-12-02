@@ -3,13 +3,12 @@ Agilico Contact Importer - Lite
 Data Models, Typing Definitions, and Exception Classes.
 """
 
-from dataclasses import dataclass, field
-from typing import Optional, TypedDict
+from dataclasses import dataclass
+from typing import TypedDict
 
 
 class ImportStoppedException(BaseException):
     """Raised when the user requests an immediate stop to abort all nested calls and loops instantly."""
-    pass
 
 
 class ContactDict(TypedDict, total=False):

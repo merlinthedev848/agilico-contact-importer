@@ -7,7 +7,7 @@ import csv
 import io
 import os
 from datetime import datetime
-from typing import Dict, List, Optional, Tuple, Any
+from typing import Any
 
 from normalizer import clean_string, normalize_phone_number, sanitize_csv_cell
 
@@ -30,8 +30,8 @@ class CSVEngine:
     def read_contacts_csv(
         cls,
         csv_path: str,
-        custom_mapping: Optional[Dict[str, str]] = None,
-    ) -> Tuple[List[Dict[str, Any]], List[str], List[str], Dict[str, str]]:
+        custom_mapping: dict[str, str] | None = None,
+    ) -> tuple[list[dict[str, Any]], list[str], list[str], dict[str, str]]:
         """
         Reads CSV file with multi-encoding detection, delimiter sniffing, smart column mapping,
         and intelligent Display Name synthesis.
@@ -39,15 +39,15 @@ class CSVEngine:
         Returns:
             Tuple of (contacts_list, headers_list, number_candidates, active_mapping)
         """
-        contacts: List[Dict[str, Any]] = []
-        headers: List[str] = []
-        number_candidates: List[str] = []
-        active_mapping: Dict[str, str] = {}
+        contacts: list[dict[str, Any]] = []
+        headers: list[str] = []
+        number_candidates: list[str] = []
+        active_mapping: dict[str, str] = {}
 
         if not csv_path or not os.path.exists(csv_path):
             return contacts, headers, number_candidates, active_mapping
 
-        raw_text: Optional[str] = None
+        raw_text: str | None = None
         for enc in cls.ENCODINGS_TO_TRY:
             try:
                 with open(csv_path, mode="r", encoding=enc) as f:
@@ -187,7 +187,7 @@ class CSVEngine:
         return contacts, headers, number_candidates, active_mapping
 
     @classmethod
-    def save_contacts_to_csv(cls, csv_path: str, contacts: List[Dict[str, Any]]) -> bool:
+    def save_contacts_to_csv(cls, csv_path: str, contacts: list[dict[str, Any]]) -> bool:
         """Saves edited contacts list to CSV with safe UTF-8-sig encoding."""
         try:
             with open(csv_path, "w", newline="", encoding="utf-8-sig") as f:
@@ -206,7 +206,7 @@ class CSVEngine:
             return False
 
     @classmethod
-    def export_skipped_contacts(cls, skipped_list: List[Dict[str, Any]], csv_path: str) -> Optional[str]:
+    def export_skipped_contacts(cls, skipped_list: list[dict[str, Any]], csv_path: str) -> str | None:
         """Exports any skipped portal duplicates to skipped_existing_contacts_[timestamp].csv."""
         if not skipped_list:
             return None
@@ -236,7 +236,7 @@ class CSVEngine:
             return None
 
     @classmethod
-    def export_remaining_contacts(cls, contacts: List[Dict[str, Any]], completed_count: int, csv_path: str) -> Optional[str]:
+    def export_remaining_contacts(cls, contacts: list[dict[str, Any]], completed_count: int, csv_path: str) -> str | None:
         """Exports any unimported contacts from the CSV to unprocessed_contacts_[timestamp].csv."""
         remaining = contacts[completed_count:]
         if not remaining:

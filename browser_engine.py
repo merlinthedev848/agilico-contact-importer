@@ -4,49 +4,31 @@ Selenium WebDriver Factory, Lock-Safe Anti-Throttling Configurations, and DOM Ut
 """
 
 import time
-from typing import Callable, List, Optional, Tuple
-
-import selenium
-from selenium import webdriver
-from selenium.webdriver.common.by import By
-from selenium.webdriver.common.keys import Keys
-from selenium.webdriver.edge.options import Options as EdgeOptions
-from selenium.webdriver.chrome.options import Options as ChromeOptions
-from selenium.webdriver.firefox.options import Options as FirefoxOptions
-from selenium.webdriver.support.ui import WebDriverWait, Select
-from selenium.webdriver.support import expected_conditions as EC
-from selenium.common.exceptions import (
-    TimeoutException,
-    NoSuchElementException,
-    WebDriverException,
-    ElementClickInterceptedException,
-    StaleElementReferenceException,
-    ElementNotInteractableException,
-    UnexpectedAlertPresentException,
-)
+from collections.abc import Callable
 
 from constants import (
     DISMISS_XPATHS,
-    USER_XPATHS,
-    PWD_XPATHS,
-    SUBMIT_XPATHS,
-    AUTH_ERROR_XPATHS,
-    NAV_BACK_XPATHS,
-    SEARCH_BOX_XPATHS,
-    ADD_CONTACT_XPATHS,
-    SAVE_BUTTON_XPATHS,
-    MODAL_SAVE_BUTTON_XPATHS,
-    ADD_NUMBER_BUTTON_XPATHS,
-    FORM_INDICATOR_XPATHS,
 )
-from models import ImportStoppedException
+from selenium import webdriver
+from selenium.common.exceptions import (
+    ElementClickInterceptedException,
+    ElementNotInteractableException,
+    StaleElementReferenceException,
+    WebDriverException,
+)
+from selenium.webdriver.chrome.options import Options as ChromeOptions
+from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
+from selenium.webdriver.edge.options import Options as EdgeOptions
+from selenium.webdriver.firefox.options import Options as FirefoxOptions
+from selenium.webdriver.support.ui import WebDriverWait
 
 
 class BrowserEngine:
     """Manages WebDriver lifecycle, anti-throttling options, and resilient DOM operations."""
 
     @staticmethod
-    def create_driver(browser_choice: str, logger: Optional[Callable[[str, str], None]] = None) -> Tuple[webdriver.Remote, str]:
+    def create_driver(browser_choice: str, logger: Callable[[str, str], None] | None = None) -> tuple[webdriver.Remote, str]:
         """
         Creates and configures a WebDriver instance with Lock-Safe Anti-Throttling flags.
         Supports Microsoft Edge, Google Chrome, and Mozilla Firefox.

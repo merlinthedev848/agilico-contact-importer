@@ -3,8 +3,8 @@ Agilico Contact Importer - Lite
 Phone Number Normalization and Input Sanitization Utilities.
 """
 
-from typing import Optional
-from constants import RE_CLEAN_PHONE, RE_EXCEL_FLOAT, RE_DIGITS, RE_CSV_INJECTION
+
+from constants import RE_CSV_INJECTION, RE_DIGITS, RE_EXCEL_FLOAT
 
 
 def clean_string(val: any) -> str:
@@ -28,7 +28,7 @@ def sanitize_csv_cell(val: any) -> str:
     return s
 
 
-def normalize_phone_number(val: Optional[str]) -> str:
+def normalize_phone_number(val: str | None) -> str:
     """
     Standardizes UK phone numbers stripped of leading 0 by Excel or formatted with +44/44,
     while strictly preserving non-UK international numbers (e.g. +1..., +33..., +353..., 001..., etc.).

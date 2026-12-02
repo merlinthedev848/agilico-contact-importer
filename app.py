@@ -10,83 +10,77 @@ Architecture:
 - High-Performance Pre-Check & Real-Time Verification Safeguards
 """
 
-import csv
 import ctypes
-import io
 import json
 import os
 import queue
-import re
-import shutil
 import sys
 import threading
 import time
-from datetime import datetime
-from typing import Any, Callable, Dict, List, Optional, Tuple
-
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk, scrolledtext
+from datetime import datetime
+from tkinter import filedialog, messagebox, scrolledtext, ttk
+from typing import Any
 
-# Selenium imports
-import selenium
-from selenium import webdriver
-from selenium.webdriver.common.by import By
-from selenium.webdriver.common.keys import Keys
-from selenium.webdriver.support.ui import WebDriverWait, Select
-from selenium.webdriver.support import expected_conditions as EC
-from selenium.common.exceptions import (
-    TimeoutException,
-    NoSuchElementException,
-    WebDriverException,
-    UnexpectedAlertPresentException,
-)
+from browser_engine import BrowserEngine
 
 # Local Modular Imports
 from constants import (
-    COLOR_SIDEBAR_BG,
-    COLOR_SIDEBAR_HOVER,
-    COLOR_APP_BG,
-    COLOR_CARD_BG,
-    COLOR_BORDER,
-    COLOR_BORDER_INPUT,
-    COLOR_DROPZONE_BG,
-    COLOR_DROPZONE_BORDER,
-    COLOR_TEXT_DARK,
-    COLOR_TEXT_MUTED,
-    COLOR_TEXT_LIGHT,
-    COLOR_GREEN,
-    COLOR_GREEN_HOVER,
-    COLOR_RED,
-    COLOR_RED_HOVER,
-    COLOR_BLUE,
-    COLOR_LOG_BG,
-    PORTAL_BASE_URL,
+    ADD_CONTACT_XPATHS,
+    ADD_NUMBER_BUTTON_XPATHS,
     APP_TITLE,
     APP_VERSION,
-    RE_CLEAN_PHONE,
-    RE_EXCEL_FLOAT,
-    RE_ENTRIES_INFO,
-    RE_DIGITS,
-    ES_CONTINUOUS,
-    ES_SYSTEM_REQUIRED,
-    ES_DISPLAY_REQUIRED,
-    DISMISS_XPATHS,
-    USER_XPATHS,
-    PWD_XPATHS,
-    SUBMIT_XPATHS,
     AUTH_ERROR_XPATHS,
-    NAV_BACK_XPATHS,
-    SEARCH_BOX_XPATHS,
-    ADD_CONTACT_XPATHS,
-    SAVE_BUTTON_XPATHS,
-    MODAL_SAVE_BUTTON_XPATHS,
-    ADD_NUMBER_BUTTON_XPATHS,
+    COLOR_APP_BG,
+    COLOR_BLUE,
+    COLOR_BORDER,
+    COLOR_BORDER_INPUT,
+    COLOR_CARD_BG,
+    COLOR_DROPZONE_BG,
+    COLOR_DROPZONE_BORDER,
+    COLOR_GREEN,
+    COLOR_GREEN_HOVER,
+    COLOR_LOG_BG,
+    COLOR_RED,
+    COLOR_RED_HOVER,
+    COLOR_SIDEBAR_BG,
+    COLOR_SIDEBAR_HOVER,
+    COLOR_TEXT_DARK,
+    COLOR_TEXT_LIGHT,
+    COLOR_TEXT_MUTED,
+    DISMISS_XPATHS,
+    ES_CONTINUOUS,
+    ES_DISPLAY_REQUIRED,
+    ES_SYSTEM_REQUIRED,
     FORM_INDICATOR_XPATHS,
+    MODAL_SAVE_BUTTON_XPATHS,
+    NAV_BACK_XPATHS,
+    PORTAL_BASE_URL,
+    PWD_XPATHS,
+    RE_CLEAN_PHONE,
+    RE_DIGITS,
+    RE_ENTRIES_INFO,
+    SAVE_BUTTON_XPATHS,
+    SEARCH_BOX_XPATHS,
+    SUBMIT_XPATHS,
+    USER_XPATHS,
 )
-from models import ImportStoppedException, ContactItem
-from normalizer import clean_string, normalize_phone_number, sanitize_csv_cell
 from csv_engine import CSVEngine
-from browser_engine import BrowserEngine
+from models import ImportStoppedException
+from normalizer import clean_string, normalize_phone_number
+
+# Selenium imports
+from selenium import webdriver
+from selenium.common.exceptions import (
+    NoSuchElementException,
+    TimeoutException,
+    UnexpectedAlertPresentException,
+    WebDriverException,
+)
+from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.support.ui import Select, WebDriverWait
 
 
 def get_resource_path(relative_path: str) -> str:
@@ -143,7 +137,7 @@ class AgilicoImporterApp:
         self.root.minsize(900, 700)
 
         # Application Icon & Logo from PyInstaller resource bundle
-        self.logo_img: Optional[tk.PhotoImage] = None
+        self.logo_img: tk.PhotoImage | None = None
         icon_path = get_resource_path("logo.ico")
         png_path = get_resource_path("logo.png")
 
@@ -180,26 +174,26 @@ class AgilicoImporterApp:
         self.stat_dup_contacts_var = tk.StringVar(value="0")
         self.stat_dup_detail_var = tk.StringVar(value="0 detected")
         self.stat_gdpr_status_var = tk.StringVar(value="ENFORCED")
-        self.live_skipped_contacts: List[Dict[str, Any]] = []
-        self.csv_duplicate_contacts: List[Dict[str, Any]] = []
-        self.custom_column_mapping: Dict[str, str] = {}
-        self.csv_headers: List[str] = []
-        self.csv_number_candidates: List[str] = []
-        self.active_column_mapping: Dict[str, str] = {}
+        self.live_skipped_contacts: list[dict[str, Any]] = []
+        self.csv_duplicate_contacts: list[dict[str, Any]] = []
+        self.custom_column_mapping: dict[str, str] = {}
+        self.csv_headers: list[str] = []
+        self.csv_number_candidates: list[str] = []
+        self.active_column_mapping: dict[str, str] = {}
 
         # Live Elapsed & ETA Timers (15s per contact benchmark)
         self.elapsed_time_var = tk.StringVar(value="00:00:00")
         self.eta_time_var = tk.StringVar(value="00:00:00")
-        self._import_start_time: Optional[float] = None
+        self._import_start_time: float | None = None
         self._timer_running: bool = False
 
         self.is_running: bool = False
         self.stop_requested: bool = False
-        self.import_thread: Optional[threading.Thread] = None
+        self.import_thread: threading.Thread | None = None
         self.log_queue: queue.Queue = queue.Queue()
         self._driver_lock: threading.Lock = threading.Lock()
-        self.driver: Optional[webdriver.Remote] = None
-        self.failed_contacts: List[Tuple[int, str, str]] = []
+        self.driver: webdriver.Remote | None = None
+        self.failed_contacts: list[tuple[int, str, str]] = []
         self._log_consumer_active: bool = True
         self._last_verified_idx: int = 0
 
@@ -1773,20 +1767,20 @@ class AgilicoImporterApp:
 
             messagebox.showinfo(
                 "Pre-Flight Verification Successful",
-                f"✓ Customer credentials verified successfully.\n"
-                f"✓ GDPR Tenant Lockout passed: Single-tenant customer isolation confirmed.\n"
-                f"✓ Portal session is active and secure.\n\n"
-                f"You are safe to proceed with contact imports.",
+                "✓ Customer credentials verified successfully.\n"
+                "✓ GDPR Tenant Lockout passed: Single-tenant customer isolation confirmed.\n"
+                "✓ Portal session is active and secure.\n\n"
+                "You are safe to proceed with contact imports.",
                 parent=self.root,
             )
         except PermissionError as pe:
-            self.log(f"[PRE-FLIGHT] Security Alert: {str(pe)}", level="ERROR")
+            self.log(f"[PRE-FLIGHT] Security Alert: {pe!s}", level="ERROR")
             self.status_detail_var.set("Test Login Failed: Multi-tenant or invalid login.")
             messagebox.showerror("GDPR Security Alert", str(pe), parent=self.root)
         except Exception as ex:
-            self.log(f"[PRE-FLIGHT] Verification error: {str(ex)}", level="ERROR")
+            self.log(f"[PRE-FLIGHT] Verification error: {ex!s}", level="ERROR")
             self.status_detail_var.set("Test Login Failed.")
-            messagebox.showerror("Pre-Flight Test Failed", f"Could not authenticate or verify account:\n{str(ex)}", parent=self.root)
+            messagebox.showerror("Pre-Flight Test Failed", f"Could not authenticate or verify account:\n{ex!s}", parent=self.root)
         finally:
             self._restore_sleep()
             with self._driver_lock:
@@ -2946,24 +2940,24 @@ class AgilicoImporterApp:
             self._export_remaining_contacts(contacts_to_import, self._last_verified_idx, csv_path)
         except PermissionError as pe:
             self._timer_running = False
-            self.log(f"Security Alert: {str(pe)}", level="ERROR")
+            self.log(f"Security Alert: {pe!s}", level="ERROR")
             self.status_detail_var.set("Security error: Multi-tenant or invalid login.")
             messagebox.showerror("GDPR Security Alert", str(pe), parent=self.root)
         except ConnectionResetError as cre:
             self._timer_running = False
-            self.log(f"Session Error: {str(cre)}", level="ERROR")
+            self.log(f"Session Error: {cre!s}", level="ERROR")
             self.status_detail_var.set("Session expired or logged out.")
-            messagebox.showerror("Session Terminated", f"Customer portal session error:\n{str(cre)}", parent=self.root)
+            messagebox.showerror("Session Terminated", f"Customer portal session error:\n{cre!s}", parent=self.root)
         except WebDriverException as wde:
             self._timer_running = False
-            self.log(f"WebDriver Exception: {str(wde)}", level="ERROR")
+            self.log(f"WebDriver Exception: {wde!s}", level="ERROR")
             self.status_detail_var.set("WebDriver Error occurred.")
-            messagebox.showerror("WebDriver Error", f"Browser error occurred:\n{str(wde)}", parent=self.root)
+            messagebox.showerror("WebDriver Error", f"Browser error occurred:\n{wde!s}", parent=self.root)
         except Exception as e:
             self._timer_running = False
-            self.log(f"Unexpected error: {str(e)}", level="ERROR")
+            self.log(f"Unexpected error: {e!s}", level="ERROR")
             self.status_detail_var.set("Unexpected Error occurred.")
-            messagebox.showerror("Error", f"An unexpected error occurred:\n{str(e)}", parent=self.root)
+            messagebox.showerror("Error", f"An unexpected error occurred:\n{e!s}", parent=self.root)
         finally:
             self._timer_running = False
             self._restore_sleep()
