@@ -88,7 +88,15 @@ class CSVEngine:
             if not h:
                 continue
             hn = h.strip().lower().replace("_", " ").replace("-", " ").replace(".", "")
-            is_ext = any(x in hn for x in ["extension", "ext", "virtual", "fax", "pin", "id", "zip", "code"])
+            is_ext = any(
+                x in hn
+                for x in [
+                    "extension", "ext", "virtual", "fax", "pin", "id", "zip", "code",
+                    "email", "mail", "address", "street", "city", "town", "county",
+                    "country", "post", "company", "org", "dept", "department",
+                    "title", "role", "note",
+                ]
+            )
             if any(k in hn for k in ["first", "forename", "given", "fname"]) and not fn_col:
                 fn_col = h
             elif any(k in hn for k in ["last", "surname", "family", "lname"]) and not ln_col:

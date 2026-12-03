@@ -104,17 +104,20 @@ class BrowserEngine:
             try:
                 return try_edge()
             except Exception as e:
-                _log(f"Microsoft Edge launch issue ({str(e).splitlines()[0]}). Trying fallback browsers...", "WARNING")
+                err_line = str(e).splitlines()[0] if str(e) else type(e).__name__
+                _log(f"Microsoft Edge launch issue ({err_line}). Trying fallback browsers...", "WARNING")
         elif "chrome" in b_lower and "auto" not in b_lower:
             try:
                 return try_chrome()
             except Exception as e:
-                _log(f"Google Chrome launch issue ({str(e).splitlines()[0]}). Trying fallback browsers...", "WARNING")
+                err_line = str(e).splitlines()[0] if str(e) else type(e).__name__
+                _log(f"Google Chrome launch issue ({err_line}). Trying fallback browsers...", "WARNING")
         elif "firefox" in b_lower and "auto" not in b_lower:
             try:
                 return try_firefox()
             except Exception as e:
-                _log(f"Mozilla Firefox launch issue ({str(e).splitlines()[0]}). Trying fallback browsers...", "WARNING")
+                err_line = str(e).splitlines()[0] if str(e) else type(e).__name__
+                _log(f"Mozilla Firefox launch issue ({err_line}). Trying fallback browsers...", "WARNING")
 
         attempts = [
             ("Microsoft Edge", try_edge),
@@ -130,7 +133,8 @@ class BrowserEngine:
                 return driver, b_name
             except Exception as ex:
                 last_err = ex
-                _log(f"{name} not available or failed to start: {str(ex).splitlines()[0]}", "MUTED")
+                err_line = str(ex).splitlines()[0] if str(ex) else type(ex).__name__
+                _log(f"{name} not available or failed to start: {err_line}", "MUTED")
 
         raise WebDriverException(f"Could not find or launch any supported browser (Edge, Chrome, Firefox). Last error: {last_err}")
 

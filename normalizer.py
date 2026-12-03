@@ -4,10 +4,12 @@ Phone Number Normalization and Input Sanitization Utilities.
 """
 
 
+from typing import Any
+
 from constants import RE_CSV_INJECTION, RE_DIGITS, RE_EXCEL_FLOAT
 
 
-def clean_string(val: any) -> str:
+def clean_string(val: Any) -> str:
     """Removes Excel floating-point formatting (.0), trims whitespace, and strips quotes."""
     if val is None:
         return ""
@@ -17,7 +19,7 @@ def clean_string(val: any) -> str:
     return s
 
 
-def sanitize_csv_cell(val: any) -> str:
+def sanitize_csv_cell(val: Any) -> str:
     """
     Sanitizes values destined for CSV export to prevent Formula Injection (CSV Injection).
     Prepends a single quote if a cell starts with =, +, -, or @.
@@ -55,13 +57,17 @@ def normalize_phone_number(val: str | None) -> str:
     if not clean_digits:
         return s
 
-    # Case 1: UK numbers with international prefix 44 or 0044 (e.g. 443302003200 -> 03302003200)
+    # Case 1: UK numbers with international prefix 44 or 0044 (e.g. 443302003200 -> 03302003200, +44 (0) 7... -> 07...)
     if clean_digits.startswith("44") and len(clean_digits) in (11, 12, 13):
         remainder = clean_digits[2:]
+        if remainder.startswith("0") and len(remainder) >= 10 and remainder[1] in "123789":
+            return remainder
         if remainder and remainder[0] in "123789":
             return "0" + remainder
     elif clean_digits.startswith("0044") and len(clean_digits) in (13, 14, 15):
         remainder = clean_digits[4:]
+        if remainder.startswith("0") and len(remainder) >= 10 and remainder[1] in "123789":
+            return remainder
         if remainder and remainder[0] in "123789":
             return "0" + remainder
 

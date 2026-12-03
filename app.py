@@ -278,7 +278,7 @@ class AgilicoImporterApp:
         # 1c. Bottom Version Label
         version_label = tk.Label(
             sidebar,
-            text=f"{APP_VERSION}\n(Lite)",
+            text=APP_VERSION,
             font=("Segoe UI", 7),
             fg=COLOR_TEXT_LIGHT,
             bg=COLOR_SIDEBAR_BG,
@@ -992,6 +992,7 @@ class AgilicoImporterApp:
             parent=self.root,
         )
         if path:
+            self.custom_column_mapping = {}
             self.csv_path_var.set(path)
             self.file_name_display_var.set(os.path.basename(path))
             self.preview_btn.config(state=tk.NORMAL)
@@ -1435,12 +1436,15 @@ class AgilicoImporterApp:
             idx = int(sel[0])
 
             def handle_save(updated):
+                previous = contacts[idx]
                 contacts[idx] = updated
                 if CSVEngine.save_contacts_to_csv(csv_path, contacts):
                     refresh_table()
                     self._analyze_and_preview_csv(csv_path)
                     self.log(f"Updated contact #{idx+1} ('{updated['display_name'].strip()}') and auto-saved CSV.", level="SUCCESS")
                     return True
+                contacts[idx] = previous
+                messagebox.showerror("Save Failed", "Could not save changes to the CSV file. Ensure it is not open in another program.", parent=preview_win)
                 return False
 
             self._open_edit_contact_dialog(preview_win, contacts[idx], handle_save, is_new=False)
@@ -1455,6 +1459,8 @@ class AgilicoImporterApp:
                     self._analyze_and_preview_csv(csv_path)
                     self.log(f"Added new contact ('{created['display_name'].strip()}') and auto-saved CSV.", level="SUCCESS")
                     return True
+                contacts.pop()
+                messagebox.showerror("Save Failed", "Could not save new contact to the CSV file. Ensure it is not open in another program.", parent=preview_win)
                 return False
 
             self._open_edit_contact_dialog(preview_win, new_c, handle_add, is_new=True)
@@ -1467,11 +1473,14 @@ class AgilicoImporterApp:
             idx = int(sel[0])
             name = contacts[idx].get("display_name", f"Row #{idx+1}").strip()
             if messagebox.askyesno("Confirm Delete", f"Are you sure you want to delete '{name}' from the CSV?", parent=preview_win):
-                del contacts[idx]
+                removed = contacts.pop(idx)
                 if CSVEngine.save_contacts_to_csv(csv_path, contacts):
                     refresh_table()
                     self._analyze_and_preview_csv(csv_path)
                     self.log(f"Deleted contact '{name}' and auto-saved CSV.", level="INFO")
+                else:
+                    contacts.insert(idx, removed)
+                    messagebox.showerror("Save Failed", "Could not update the CSV file. Ensure it is not open in another program.", parent=preview_win)
 
         # Action Buttons
         tk.Button(
@@ -1583,6 +1592,27 @@ class AgilicoImporterApp:
         except Exception as ex:
             self.log(f"Failed to export log: {ex}", level="ERROR")
             messagebox.showerror("Export Failed", f"Could not save audit log:\n{ex}", parent=self.root)
+
+    def _ui_set(self, var: tk.Variable, value: Any):
+        """Thread-safe Tkinter variable setter."""
+        if threading.current_thread() is threading.main_thread():
+            var.set(value)
+        else:
+            try:
+                self.root.after(0, lambda v=var, val=value: v.set(val))
+            except Exception:
+                pass
+
+    def _ui_message(self, kind: str, title: str, message: str):
+        """Thread-safe messagebox dispatcher."""
+        fn = getattr(messagebox, kind)
+        if threading.current_thread() is threading.main_thread():
+            fn(title, message, parent=self.root)
+        else:
+            try:
+                self.root.after(0, lambda: fn(title, message, parent=self.root))
+            except Exception:
+                pass
 
     def log(self, message: str, level: str = "INFO"):
         """Thread-safe logging method that enqueues messages for responsive UI batch rendering."""
@@ -1737,7 +1767,7 @@ class AgilicoImporterApp:
         try:
             self.log("=" * 60, level="MUTED")
             self.log("[PRE-FLIGHT] Starting Test Login & GDPR Safeguard Check...", level="INFO")
-            self.status_detail_var.set(f"Launching {browser_choice} for test verification...")
+            self._ui_set(self.status_detail_var, f"Launching {browser_choice} for test verification...")
 
             with self._driver_lock:
                 if self.driver:
@@ -1763,24 +1793,27 @@ class AgilicoImporterApp:
 
             self.log("[PRE-FLIGHT] SUCCESS: Credentials verified & single-tenant isolation confirmed!", level="SUCCESS")
             self.log("=" * 60, level="MUTED")
-            self.status_detail_var.set("✓ Pre-flight test login successful. Safe to proceed with import.")
+            self._ui_set(self.status_detail_var, "✓ Pre-flight test login successful. Safe to proceed with import.")
 
-            messagebox.showinfo(
+            self._ui_message(
+                "showinfo",
                 "Pre-Flight Verification Successful",
                 "✓ Customer credentials verified successfully.\n"
                 "✓ GDPR Tenant Lockout passed: Single-tenant customer isolation confirmed.\n"
                 "✓ Portal session is active and secure.\n\n"
                 "You are safe to proceed with contact imports.",
-                parent=self.root,
             )
+        except ImportStoppedException:
+            self.log("[PRE-FLIGHT] Test Login stopped by user.", level="WARNING")
+            self._ui_set(self.status_detail_var, "Test Login stopped by user.")
         except PermissionError as pe:
             self.log(f"[PRE-FLIGHT] Security Alert: {pe!s}", level="ERROR")
-            self.status_detail_var.set("Test Login Failed: Multi-tenant or invalid login.")
-            messagebox.showerror("GDPR Security Alert", str(pe), parent=self.root)
+            self._ui_set(self.status_detail_var, "Test Login Failed: Multi-tenant or invalid login.")
+            self._ui_message("showerror", "GDPR Security Alert", str(pe))
         except Exception as ex:
             self.log(f"[PRE-FLIGHT] Verification error: {ex!s}", level="ERROR")
-            self.status_detail_var.set("Test Login Failed.")
-            messagebox.showerror("Pre-Flight Test Failed", f"Could not authenticate or verify account:\n{ex!s}", parent=self.root)
+            self._ui_set(self.status_detail_var, "Test Login Failed.")
+            self._ui_message("showerror", "Pre-Flight Test Failed", f"Could not authenticate or verify account:\n{ex!s}")
         finally:
             self._restore_sleep()
             with self._driver_lock:
@@ -1808,7 +1841,7 @@ class AgilicoImporterApp:
             return
 
         if not csv_path or not os.path.exists(csv_path):
-            messagebox.showerror("Error", "Please select an existing contacts CSV file using 'BROWSE CSV FILE'.", parent=self.root)
+            messagebox.showerror("Error", "Please select an existing contacts CSV file using 'Browse CSV'.", parent=self.root)
             return
 
         limit_choice = self.import_limit_var.get().strip()
@@ -2002,7 +2035,7 @@ class AgilicoImporterApp:
 
     def _login_customer(self, url: str, username: str, password: str, wait: WebDriverWait):
         self.log("Automating customer authentication...", level="INFO")
-        self.status_detail_var.set("Entering customer credentials...")
+        self._ui_set(self.status_detail_var, "Entering customer credentials...")
 
         user_elem = None
         for xp in USER_XPATHS:
@@ -2093,7 +2126,7 @@ class AgilicoImporterApp:
         Single-tenant customer accounts see exactly 1 company entry. MSP accounts have >1.
         """
         self.log("Running GDPR Multi-Tenant Lockout Verification...", level="INFO")
-        self.status_detail_var.set("Verifying GDPR customer isolation safeguards...")
+        self._ui_set(self.status_detail_var, "Verifying GDPR customer isolation safeguards...")
 
         probe_url = f"{base_url.rstrip('/')}/Account/ChangeTenant"
         self.log(f"Checking customer tenant isolation ({probe_url})...", level="INFO")
@@ -2378,7 +2411,7 @@ class AgilicoImporterApp:
     def _reconcile_all_contacts(self, contacts: list, contacts_url: str):
         self._check_stop()
         self.log("Running final real-time reconciliation sweep across all CSV contacts...", level="INFO")
-        self.status_detail_var.set("Performing final reconciliation check on portal...")
+        self._ui_set(self.status_detail_var, "Performing final reconciliation check on portal...")
         self._return_to_contacts_list(contacts_url)
         self._check_stop()
 
@@ -2488,6 +2521,8 @@ class AgilicoImporterApp:
         self.log(f"Starting {APP_TITLE} workflow...", level="INFO")
         self.root.after(0, lambda: self.password_var.set(""))
         self._prevent_sleep()
+        contacts_to_import: list[dict[str, Any]] = []
+        self._last_verified_idx = 0
 
         try:
             # Step 1: Read CSV
@@ -2495,8 +2530,8 @@ class AgilicoImporterApp:
             contacts = self._read_contacts_csv(csv_path, getattr(self, "custom_column_mapping", None))
             if not contacts:
                 self.log("No contacts found in CSV file or file is empty.", level="ERROR")
-                self.status_detail_var.set("Error: CSV is empty or invalid.")
-                messagebox.showwarning("Warning", "No contacts found in the specified CSV file.", parent=self.root)
+                self._ui_set(self.status_detail_var, "Error: CSV is empty or invalid.")
+                self._ui_message("showwarning", "Warning", "No contacts found in the specified CSV file.")
                 return
 
             limit_val = None
@@ -2515,10 +2550,10 @@ class AgilicoImporterApp:
 
             if is_test_run:
                 self.log(f"Test Run Mode Active: Importing first {len(contacts_to_import)} of {total_in_csv} contacts from CSV.", level="INFO")
-                self.status_detail_var.set(f"Loaded {total_in_csv} contacts (Test Limit: {len(contacts_to_import)}). Initializing {browser_choice}...")
+                self._ui_set(self.status_detail_var, f"Loaded {total_in_csv} contacts (Test Limit: {len(contacts_to_import)}). Initializing {browser_choice}...")
             else:
                 self.log(f"Found {total_in_csv} contacts to import.", level="SUCCESS")
-                self.status_detail_var.set(f"Loaded {total_in_csv} contacts. Initializing {browser_choice}...")
+                self._ui_set(self.status_detail_var, f"Loaded {total_in_csv} contacts. Initializing {browser_choice}...")
 
             # Step 2: Initialize Web Browser
             with self._driver_lock:
@@ -2534,7 +2569,7 @@ class AgilicoImporterApp:
             with self._driver_lock:
                 self.driver = new_driver
             self.log(f"Successfully launched {browser_name}.", level="SUCCESS")
-            self.status_detail_var.set(f"{browser_name} active. Navigating to portal...")
+            self._ui_set(self.status_detail_var, f"{browser_name} active. Navigating to portal...")
 
             # Step 3: Navigate to Agilico Portal
             self.log(f"Navigating to {url}...", level="INFO")
@@ -2558,9 +2593,9 @@ class AgilicoImporterApp:
             self.live_skipped_contacts = []
             self._last_verified_idx = 0
             pacing_delay = self._get_pacing_delay()
-            self.stat_remaining_contacts_var.set(str(len(contacts_to_import)))
-            self.stat_remaining_sub_var.set(f"0 / {len(contacts_to_import)} done")
-            self.eta_time_var.set(self._format_time_hms(len(contacts_to_import) * 15))
+            self._ui_set(self.stat_remaining_contacts_var, str(len(contacts_to_import)))
+            self._ui_set(self.stat_remaining_sub_var, f"0 / {len(contacts_to_import)} done")
+            self._ui_set(self.eta_time_var, self._format_time_hms(len(contacts_to_import) * 15))
             self.log(f"Starting contact import pipeline (pacing: {pacing_delay:.1f}s safety delay, real-time validation active, Est. Duration: {self._format_time_hms(len(contacts_to_import) * 15)})...", level="SUCCESS")
 
             success_count = 0
@@ -2575,16 +2610,16 @@ class AgilicoImporterApp:
                 self._check_stop()
 
                 pct = int((idx / len(contacts_to_import)) * 100)
-                self.progress_val_var.set(pct)
+                self._ui_set(self.progress_val_var, pct)
                 if is_test_run:
-                    self.status_detail_var.set(f"Test Run: Processing contact {idx} of {len(contacts_to_import)}: {contact['display_name']} ({pct}%)")
+                    self._ui_set(self.status_detail_var, f"Test Run: Processing contact {idx} of {len(contacts_to_import)}: {contact['display_name']} ({pct}%)")
                 else:
-                    self.status_detail_var.set(f"Processing contact {idx} of {len(contacts_to_import)}: {contact['display_name']} ({pct}%)")
+                    self._ui_set(self.status_detail_var, f"Processing contact {idx} of {len(contacts_to_import)}: {contact['display_name']} ({pct}%)")
 
                 rem = len(contacts_to_import) - idx
-                self.stat_remaining_contacts_var.set(str(max(0, rem)))
-                self.stat_remaining_sub_var.set(f"{idx} / {len(contacts_to_import)} processed")
-                self.eta_time_var.set(self._format_time_hms(max(0, rem) * 15))
+                self._ui_set(self.stat_remaining_contacts_var, str(max(0, rem)))
+                self._ui_set(self.stat_remaining_sub_var, f"{idx} / {len(contacts_to_import)} processed")
+                self._ui_set(self.eta_time_var, self._format_time_hms(max(0, rem) * 15))
 
                 self._check_stop()
                 self.log(
@@ -2610,21 +2645,21 @@ class AgilicoImporterApp:
 
                     csv_dups_count = len(getattr(self, "csv_duplicate_contacts", []))
                     total_skipped_live = len(skipped_contacts) + csv_dups_count
-                    self.stat_dup_contacts_var.set(str(total_skipped_live))
-                    self.stat_dup_detail_var.set(f"Live: {len(skipped_contacts)} on portal")
-                    self.stat_ready_contacts_var.set(str(max(0, len(contacts_to_import) - len(skipped_contacts))))
+                    self._ui_set(self.stat_dup_contacts_var, str(total_skipped_live))
+                    self._ui_set(self.stat_dup_detail_var, f"Live: {len(skipped_contacts)} on portal")
+                    self._ui_set(self.stat_ready_contacts_var, str(max(0, len(contacts_to_import) - len(skipped_contacts))))
 
                     rem = len(contacts_to_import) - idx
-                    self.stat_remaining_contacts_var.set(str(max(0, rem)))
-                    self.stat_remaining_sub_var.set(f"{idx} / {len(contacts_to_import)} processed")
-                    self.eta_time_var.set(self._format_time_hms(max(0, rem) * 15))
+                    self._ui_set(self.stat_remaining_contacts_var, str(max(0, rem)))
+                    self._ui_set(self.stat_remaining_sub_var, f"{idx} / {len(contacts_to_import)} processed")
+                    self._ui_set(self.eta_time_var, self._format_time_hms(max(0, rem) * 15))
 
                     self.log(
                         f"[SKIPPED - ALREADY EXISTS] Contact '{contact['display_name']}' (Row {contact['row_num']}) "
                         f"already exists on the portal. Skipped to prevent duplicate creation.",
                         level="SKIPPED",
                     )
-                    self.status_detail_var.set(f"Skipped duplicate: {contact['display_name']} ({len(skipped_contacts)} skipped total so far)")
+                    self._ui_set(self.status_detail_var, f"Skipped duplicate: {contact['display_name']} ({len(skipped_contacts)} skipped total so far)")
                     self._last_verified_idx = idx
                     self._check_stop()
                     continue
@@ -2817,16 +2852,16 @@ class AgilicoImporterApp:
                                 if exp_path:
                                     fail_msg += f"\n\nRemaining unimported contacts exported to:\n{exp_path}"
                                 self.log(fail_msg, level="ERROR")
-                                messagebox.showwarning("Real-Time Verification Failed", fail_msg, parent=self.root)
+                                self._ui_message("showwarning", "Real-Time Verification Failed", fail_msg)
                                 break
 
                         success_count += 1
                         contact_completed = True
                         self._last_verified_idx = idx
                         rem = len(contacts_to_import) - idx
-                        self.stat_remaining_contacts_var.set(str(max(0, rem)))
-                        self.stat_remaining_sub_var.set(f"{idx} / {len(contacts_to_import)} processed")
-                        self.eta_time_var.set(self._format_time_hms(max(0, rem) * 15))
+                        self._ui_set(self.stat_remaining_contacts_var, str(max(0, rem)))
+                        self._ui_set(self.stat_remaining_sub_var, f"{idx} / {len(contacts_to_import)} processed")
+                        self._ui_set(self.eta_time_var, self._format_time_hms(max(0, rem) * 15))
                         self.log(f"Successfully completed and verified contact {idx}/{len(contacts_to_import)}: {contact['display_name']}", level="SUCCESS")
 
                         if idx < len(contacts_to_import):
@@ -2838,7 +2873,8 @@ class AgilicoImporterApp:
                         raise
                     except Exception as ex:
                         if attempt < max_retries:
-                            self.log(f"[RETRY] Transient glitch on row {contact['row_num']} ({contact['display_name']}): {str(ex).splitlines()[0]}. Retrying (attempt {attempt+1}/{max_retries})...", level="WARNING")
+                            err_line = str(ex).splitlines()[0] if str(ex) else type(ex).__name__
+                            self.log(f"[RETRY] Transient glitch on row {contact['row_num']} ({contact['display_name']}): {err_line}. Retrying (attempt {attempt+1}/{max_retries})...", level="WARNING")
                             try:
                                 self._return_to_contacts_list(contacts_url)
                             except Exception:
@@ -2848,9 +2884,9 @@ class AgilicoImporterApp:
                         else:
                             fail_count += 1
                             rem = len(contacts_to_import) - idx
-                            self.stat_remaining_contacts_var.set(str(max(0, rem)))
-                            self.stat_remaining_sub_var.set(f"{idx} / {len(contacts_to_import)} processed")
-                            self.eta_time_var.set(self._format_time_hms(max(0, rem) * 15))
+                            self._ui_set(self.stat_remaining_contacts_var, str(max(0, rem)))
+                            self._ui_set(self.stat_remaining_sub_var, f"{idx} / {len(contacts_to_import)} processed")
+                            self._ui_set(self.eta_time_var, self._format_time_hms(max(0, rem) * 15))
                             err_msg = str(ex).splitlines()[0] if str(ex) else "Unknown error"
                             self.failed_contacts.append((contact.get("row_num", idx), contact.get("display_name", "Unknown"), err_msg))
                             self.log(f"Error processing row {contact['row_num']} ({contact['display_name']}): {err_msg}", level="ERROR")
@@ -2868,26 +2904,26 @@ class AgilicoImporterApp:
             if not self.stop_requested and not halted_by_validation:
                 self._timer_running = False
                 final_elapsed = self._format_time_hms(time.time() - self._import_start_time) if self._import_start_time else "00:00:00"
-                self.elapsed_time_var.set(final_elapsed)
-                self.eta_time_var.set("00:00:00")
-                self.progress_val_var.set(100)
-                self.stat_remaining_contacts_var.set("0")
-                self.stat_remaining_sub_var.set("all completed")
-                self.status_detail_var.set(f"Running final reconciliation (Elapsed: {final_elapsed})...")
+                self._ui_set(self.elapsed_time_var, final_elapsed)
+                self._ui_set(self.eta_time_var, "00:00:00")
+                self._ui_set(self.progress_val_var, 100)
+                self._ui_set(self.stat_remaining_contacts_var, "0")
+                self._ui_set(self.stat_remaining_sub_var, "all completed")
+                self._ui_set(self.status_detail_var, f"Running final reconciliation (Elapsed: {final_elapsed})...")
 
                 verified_all, missing_all = self._reconcile_all_contacts(contacts_to_import, contacts_url)
 
                 self.log("=" * 45, level="MUTED")
                 self.log(f"Final Reconciliation: {len(verified_all)} verified present, {len(missing_all)} missing. Total Elapsed Time: {final_elapsed}.", level="INFO")
                 if skipped_contacts:
-                    self.stat_dup_detail_var.set(f"{len(skipped_contacts)} skipped on portal")
+                    self._ui_set(self.stat_dup_detail_var, f"{len(skipped_contacts)} skipped on portal")
                     self.log(f"Skipped Contacts: {len(skipped_contacts)} contact(s) already existed on portal and were skipped.", level="INFO")
                     self._export_skipped_contacts(skipped_contacts, csv_path)
 
                 if not missing_all:
                     added_count = len(contacts_to_import) - len(skipped_contacts)
                     if is_test_run:
-                        self.status_detail_var.set(f"✓ Test Run Complete! {added_count} added, {len(skipped_contacts)} skipped in {final_elapsed}.")
+                        self._ui_set(self.status_detail_var, f"✓ Test Run Complete! {added_count} added, {len(skipped_contacts)} skipped in {final_elapsed}.")
                         self.log(f"Test Run Complete! Successfully processed {len(contacts_to_import)} contact(s) in {final_elapsed} ({added_count} added, {len(skipped_contacts)} skipped).", level="SUCCESS")
                         msg = (
                             f"✓ Test Run Completed Successfully!\n\n"
@@ -2897,9 +2933,9 @@ class AgilicoImporterApp:
                             f"The remaining {total_in_csv - len(contacts_to_import)} contacts in the CSV were untouched.\n\n"
                             f"You are now ready to run the full import by setting Import Limit to 'All Contacts'."
                         )
-                        messagebox.showinfo("Test Run Successful", msg, parent=self.root)
+                        self._ui_message("showinfo", "Test Run Successful", msg)
                     else:
-                        self.status_detail_var.set(f"Complete! {added_count} added, {len(skipped_contacts)} skipped in {final_elapsed}.")
+                        self._ui_set(self.status_detail_var, f"Complete! {added_count} added, {len(skipped_contacts)} skipped in {final_elapsed}.")
                         self.log(f"Import Complete! Successfully processed all {total_in_csv} contacts in {final_elapsed} ({added_count} added, {len(skipped_contacts)} skipped).", level="SUCCESS")
                         msg = (
                             f"All {total_in_csv} contacts from CSV have been processed and verified!\n\n"
@@ -2907,57 +2943,57 @@ class AgilicoImporterApp:
                             f"• {added_count} new contact(s) added to portal\n"
                             f"• {len(skipped_contacts)} contact(s) skipped (already existed on portal)"
                         )
-                        messagebox.showinfo("Import Complete & Verified", msg, parent=self.root)
+                        self._ui_message("showinfo", "Import Complete & Verified", msg)
                 else:
-                    self.status_detail_var.set(f"Completed in {final_elapsed} with {len(missing_all)} missing during final check.")
+                    self._ui_set(self.status_detail_var, f"Completed in {final_elapsed} with {len(missing_all)} missing during final check.")
                     missing_str = "\n".join([f"• {m}" for m in missing_all[:10]])
-                    messagebox.showwarning(
+                    self._ui_message(
+                        "showwarning",
                         "Import Complete - Reconciliation Discrepancy",
                         f"Processed {len(contacts_to_import)} contacts in {final_elapsed}, but {len(missing_all)} could not be confirmed during the final portal sweep:\n\n{missing_str}",
-                        parent=self.root,
                     )
             elif halted_by_validation:
                 self._timer_running = False
                 final_elapsed = self._format_time_hms(time.time() - self._import_start_time) if self._import_start_time else "00:00:00"
-                self.elapsed_time_var.set(final_elapsed)
-                self.status_detail_var.set(f"Halted on row {idx}: verification failed (Elapsed: {final_elapsed}).")
+                self._ui_set(self.elapsed_time_var, final_elapsed)
+                self._ui_set(self.status_detail_var, f"Halted on row {idx}: verification failed (Elapsed: {final_elapsed}).")
             elif self.stop_requested:
                 self._timer_running = False
                 final_elapsed = self._format_time_hms(time.time() - self._import_start_time) if self._import_start_time else "00:00:00"
-                self.elapsed_time_var.set(final_elapsed)
-                self.status_detail_var.set(f"Import stopped by user (Elapsed: {final_elapsed}).")
+                self._ui_set(self.elapsed_time_var, final_elapsed)
+                self._ui_set(self.status_detail_var, f"Import stopped by user (Elapsed: {final_elapsed}).")
 
         except ImportStoppedException:
             self._timer_running = False
             final_elapsed = self._format_time_hms(time.time() - self._import_start_time) if self._import_start_time else "00:00:00"
-            self.elapsed_time_var.set(final_elapsed)
+            self._ui_set(self.elapsed_time_var, final_elapsed)
             rem = len(contacts_to_import) - self._last_verified_idx
-            self.stat_remaining_contacts_var.set(str(max(0, rem)))
-            self.stat_remaining_sub_var.set("stopped")
-            self.eta_time_var.set(self._format_time_hms(max(0, rem) * 15))
+            self._ui_set(self.stat_remaining_contacts_var, str(max(0, rem)))
+            self._ui_set(self.stat_remaining_sub_var, "stopped")
+            self._ui_set(self.eta_time_var, self._format_time_hms(max(0, rem) * 15))
             self.log(f"⏹ Process stopped immediately by user. Elapsed Time: {final_elapsed}.", level="WARNING")
-            self.status_detail_var.set(f"Import stopped by user (Elapsed: {final_elapsed}).")
+            self._ui_set(self.status_detail_var, f"Import stopped by user (Elapsed: {final_elapsed}).")
             self._export_remaining_contacts(contacts_to_import, self._last_verified_idx, csv_path)
         except PermissionError as pe:
             self._timer_running = False
             self.log(f"Security Alert: {pe!s}", level="ERROR")
-            self.status_detail_var.set("Security error: Multi-tenant or invalid login.")
-            messagebox.showerror("GDPR Security Alert", str(pe), parent=self.root)
+            self._ui_set(self.status_detail_var, "Security error: Multi-tenant or invalid login.")
+            self._ui_message("showerror", "GDPR Security Alert", str(pe))
         except ConnectionResetError as cre:
             self._timer_running = False
             self.log(f"Session Error: {cre!s}", level="ERROR")
-            self.status_detail_var.set("Session expired or logged out.")
-            messagebox.showerror("Session Terminated", f"Customer portal session error:\n{cre!s}", parent=self.root)
+            self._ui_set(self.status_detail_var, "Session expired or logged out.")
+            self._ui_message("showerror", "Session Terminated", f"Customer portal session error:\n{cre!s}")
         except WebDriverException as wde:
             self._timer_running = False
             self.log(f"WebDriver Exception: {wde!s}", level="ERROR")
-            self.status_detail_var.set("WebDriver Error occurred.")
-            messagebox.showerror("WebDriver Error", f"Browser error occurred:\n{wde!s}", parent=self.root)
+            self._ui_set(self.status_detail_var, "WebDriver Error occurred.")
+            self._ui_message("showerror", "WebDriver Error", f"Browser error occurred:\n{wde!s}")
         except Exception as e:
             self._timer_running = False
             self.log(f"Unexpected error: {e!s}", level="ERROR")
-            self.status_detail_var.set("Unexpected Error occurred.")
-            messagebox.showerror("Error", f"An unexpected error occurred:\n{e!s}", parent=self.root)
+            self._ui_set(self.status_detail_var, "Unexpected Error occurred.")
+            self._ui_message("showerror", "Error", f"An unexpected error occurred:\n{e!s}")
         finally:
             self._timer_running = False
             self._restore_sleep()
