@@ -5,11 +5,13 @@ CSV Processing, Encoding Handling, Column Discovery, and Export Engine.
 
 import csv
 import io
+import json
 import os
 from datetime import datetime
 from typing import Any
 
-from normalizer import clean_string, normalize_phone_number, sanitize_csv_cell
+from constants import RE_CLEAN_PHONE
+from normalizer import clean_string, is_valid_phone_number, normalize_phone_number, sanitize_csv_cell
 
 
 class CSVEngine:
@@ -25,6 +27,36 @@ class CSVEngine:
         "latin-1",
         "iso-8859-1",
     )
+
+    @classmethod
+    def _read_text_with_detected_encoding(cls, csv_path: str) -> str | None:
+        """Detects file encoding via BOM + 64KB sample before reading the full file once."""
+        with open(csv_path, "rb") as fb:
+            raw_sample = fb.read(65536)
+        if not raw_sample:
+            return None
+
+        bom_encoding: str | None = None
+        if raw_sample.startswith(b"\xef\xbb\xbf"):
+            bom_encoding = "utf-8-sig"
+        elif raw_sample.startswith(b"\xff\xfe"):
+            bom_encoding = "utf-16-le"
+        elif raw_sample.startswith(b"\xfe\xff"):
+            bom_encoding = "utf-16-be"
+
+        candidates = (bom_encoding,) if bom_encoding else cls.ENCODINGS_TO_TRY
+        for enc in candidates:
+            if not enc:
+                continue
+            try:
+                decoded_sample = raw_sample.decode(enc)
+                if "\x00" in decoded_sample:
+                    continue
+                with open(csv_path, mode="r", encoding=enc) as f:
+                    return f.read()
+            except (UnicodeDecodeError, Exception):
+                continue
+        return None
 
     @classmethod
     def read_contacts_csv(
@@ -47,20 +79,7 @@ class CSVEngine:
         if not csv_path or not os.path.exists(csv_path):
             return contacts, headers, number_candidates, active_mapping
 
-        raw_text: str | None = None
-        for enc in cls.ENCODINGS_TO_TRY:
-            try:
-                with open(csv_path, mode="r", encoding=enc) as f:
-                    content = f.read()
-                if content:
-                    # Reject bad UTF-16 misinterpretation
-                    if "\x00" in content:
-                        continue
-                    raw_text = content
-                    break
-            except (UnicodeDecodeError, Exception):
-                continue
-
+        raw_text = cls._read_text_with_detected_encoding(csv_path)
         if not raw_text:
             return contacts, headers, number_candidates, active_mapping
 
@@ -213,60 +232,157 @@ class CSVEngine:
         except Exception:
             return False
 
+    @staticmethod
+    def contact_identity_key(contact: dict[str, Any]) -> tuple[str, str, str, str]:
+        """Builds a canonical O(1)-hashable identity tuple for a contact."""
+        fn = clean_string(contact.get("first_name", "")).lower()
+        ln = clean_string(contact.get("last_name", "")).lower()
+        dn = clean_string(contact.get("display_name", "")).lower()
+        clean_num = RE_CLEAN_PHONE.sub("", clean_string(contact.get("number", "")))
+        return (fn, ln, dn, clean_num)
+
     @classmethod
-    def export_skipped_contacts(cls, skipped_list: list[dict[str, Any]], csv_path: str) -> str | None:
-        """Exports any skipped portal duplicates to skipped_existing_contacts_[timestamp].csv."""
-        if not skipped_list:
+    def deduplicate_contacts(
+        cls, contacts: list[dict[str, Any]]
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Single-pass O(n) deduplication returning (unique_contacts, duplicate_contacts)."""
+        seen_identities: set[tuple[str, str, str, str]] = set()
+        unique: list[dict[str, Any]] = []
+        duplicates: list[dict[str, Any]] = []
+        for c in contacts:
+            key = cls.contact_identity_key(c)
+            if key in seen_identities:
+                duplicates.append(c)
+            else:
+                seen_identities.add(key)
+                unique.append(c)
+        return unique, duplicates
+
+    @classmethod
+    def audit_contacts(cls, contacts: list[dict[str, Any]]) -> dict[str, Any]:
+        """
+        Pre-flight CSV quality & readiness audit.
+        Detects missing/invalid phone numbers, duplicate Display Names, and shared phone numbers.
+        """
+        unique_contacts, exact_duplicates = cls.deduplicate_contacts(contacts)
+        seen_display_names: dict[str, int] = {}
+        seen_numbers: dict[str, int] = {}
+        duplicate_display_names: list[int] = []
+        duplicate_numbers: list[int] = []
+        missing_numbers: list[int] = []
+        invalid_numbers: list[int] = []
+
+        for c in unique_contacts:
+            row_num = int(c.get("row_num", 0))
+            dn_key = clean_string(c.get("display_name", "")).lower()
+            if dn_key:
+                if dn_key in seen_display_names:
+                    duplicate_display_names.append(row_num)
+                else:
+                    seen_display_names[dn_key] = row_num
+
+            num = clean_string(c.get("number", ""))
+            if not num:
+                missing_numbers.append(row_num)
+            else:
+                if not is_valid_phone_number(num):
+                    invalid_numbers.append(row_num)
+                clean_num = RE_CLEAN_PHONE.sub("", num)
+                if clean_num:
+                    if clean_num in seen_numbers:
+                        duplicate_numbers.append(row_num)
+                    else:
+                        seen_numbers[clean_num] = row_num
+
+        return {
+            "total": len(contacts),
+            "unique_count": len(unique_contacts),
+            "exact_duplicate_count": len(exact_duplicates),
+            "exact_duplicates": exact_duplicates,
+            "missing_number_rows": missing_numbers,
+            "invalid_number_rows": invalid_numbers,
+            "duplicate_display_name_rows": duplicate_display_names,
+            "duplicate_number_rows": duplicate_numbers,
+        }
+
+    @classmethod
+    def _export_csv_rows(
+        cls,
+        prefix: str,
+        fieldnames: list[str],
+        rows: list[dict[str, Any]],
+        csv_path: str,
+        require_existing_csv: bool = False,
+    ) -> str | None:
+        """Shared helper to export timestamped CSV reports alongside the source CSV."""
+        if not rows:
             return None
         try:
-            orig_dir = os.path.dirname(os.path.abspath(csv_path)) if csv_path and os.path.exists(csv_path) else os.getcwd()
+            use_csv_dir = bool(csv_path) and (not require_existing_csv or os.path.exists(csv_path))
+            orig_dir = os.path.dirname(os.path.abspath(csv_path)) if use_csv_dir else os.getcwd()
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            export_name = f"skipped_existing_contacts_{timestamp}.csv"
-            export_path = os.path.join(orig_dir, export_name)
+            export_path = os.path.join(orig_dir, f"{prefix}_{timestamp}.csv")
 
             with open(export_path, "w", newline="", encoding="utf-8-sig") as f:
-                writer = csv.DictWriter(
-                    f,
-                    fieldnames=["Row", "First Name", "Last Name", "Display Name", "Number", "Reason"],
-                )
+                writer = csv.DictWriter(f, fieldnames=fieldnames)
                 writer.writeheader()
-                for c in skipped_list:
-                    writer.writerow({
-                        "Row": c.get("row_num", ""),
-                        "First Name": sanitize_csv_cell(c.get("first_name", "")),
-                        "Last Name": sanitize_csv_cell(c.get("last_name", "")),
-                        "Display Name": sanitize_csv_cell(c.get("display_name", "")),
-                        "Number": sanitize_csv_cell(c.get("number", "")),
-                        "Reason": c.get("reason", "Already exists on customer portal"),
-                    })
+                writer.writerows(rows)
             return export_path
         except Exception:
             return None
 
     @classmethod
+    def export_skipped_contacts(cls, skipped_list: list[dict[str, Any]], csv_path: str) -> str | None:
+        """Exports any skipped portal duplicates to skipped_existing_contacts_[timestamp].csv."""
+        rows = [
+            {
+                "Row": c.get("row_num", ""),
+                "First Name": sanitize_csv_cell(c.get("first_name", "")),
+                "Last Name": sanitize_csv_cell(c.get("last_name", "")),
+                "Display Name": sanitize_csv_cell(c.get("display_name", "")),
+                "Number": sanitize_csv_cell(c.get("number", "")),
+                "Reason": c.get("reason", "Already exists on customer portal"),
+            }
+            for c in skipped_list
+        ]
+        return cls._export_csv_rows(
+            "skipped_existing_contacts",
+            ["Row", "First Name", "Last Name", "Display Name", "Number", "Reason"],
+            rows,
+            csv_path,
+            require_existing_csv=True,
+        )
+
+    @classmethod
     def export_remaining_contacts(cls, contacts: list[dict[str, Any]], completed_count: int, csv_path: str) -> str | None:
         """Exports any unimported contacts from the CSV to unprocessed_contacts_[timestamp].csv."""
         remaining = contacts[completed_count:]
-        if not remaining:
-            return None
-        try:
-            orig_dir = os.path.dirname(os.path.abspath(csv_path)) if csv_path else os.getcwd()
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            export_path = os.path.join(orig_dir, f"unprocessed_contacts_{timestamp}.csv")
+        rows = [
+            {
+                "First Name": sanitize_csv_cell(c.get("first_name", "")),
+                "Last Name": sanitize_csv_cell(c.get("last_name", "")),
+                "Display Name": sanitize_csv_cell(c.get("display_name", "")),
+                "Number": sanitize_csv_cell(c.get("number", "")),
+            }
+            for c in remaining
+        ]
+        return cls._export_csv_rows(
+            "unprocessed_contacts",
+            ["First Name", "Last Name", "Display Name", "Number"],
+            rows,
+            csv_path,
+            require_existing_csv=False,
+        )
 
-            with open(export_path, "w", newline="", encoding="utf-8-sig") as f:
-                writer = csv.DictWriter(
-                    f,
-                    fieldnames=["First Name", "Last Name", "Display Name", "Number"],
-                )
-                writer.writeheader()
-                for c in remaining:
-                    writer.writerow({
-                        "First Name": sanitize_csv_cell(c.get("first_name", "")),
-                        "Last Name": sanitize_csv_cell(c.get("last_name", "")),
-                        "Display Name": sanitize_csv_cell(c.get("display_name", "")),
-                        "Number": sanitize_csv_cell(c.get("number", "")),
-                    })
+    @classmethod
+    def export_import_summary(cls, summary: dict[str, Any], csv_path: str) -> str | None:
+        """Exports a structured JSON audit summary for customer sign-off."""
+        try:
+            orig_dir = os.path.dirname(os.path.abspath(csv_path)) if csv_path and os.path.exists(csv_path) else os.getcwd()
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            export_path = os.path.join(orig_dir, f"import_audit_summary_{timestamp}.json")
+            with open(export_path, "w", encoding="utf-8") as f:
+                json.dump(summary, f, indent=2, default=str)
             return export_path
         except Exception:
             return None

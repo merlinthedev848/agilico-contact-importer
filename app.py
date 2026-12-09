@@ -67,7 +67,7 @@ from constants import (
 )
 from csv_engine import CSVEngine
 from models import ImportStoppedException
-from normalizer import clean_string, normalize_phone_number
+from normalizer import classify_phone_number, clean_string, normalize_phone_number
 
 # Selenium imports
 from selenium import webdriver
@@ -1012,27 +1012,13 @@ class AgilicoImporterApp:
             self.stat_remaining_contacts_var.set(str(total_contacts))
             self.stat_remaining_sub_var.set("left to process")
 
-            # Identify exact duplicate rows in CSV
-            seen_identities = set()
-            duplicates_list = []
-            valid_unique_count = 0
-
-            for c in contacts:
-                fn = clean_string(c.get("first_name", "")).lower()
-                ln = clean_string(c.get("last_name", "")).lower()
-                dn = clean_string(c.get("display_name", "")).lower()
-                phone = clean_string(c.get("number", ""))
-                clean_num = RE_CLEAN_PHONE.sub("", phone)
-
-                key = (fn, ln, dn, clean_num)
-                if key in seen_identities:
-                    duplicates_list.append(c)
-                else:
-                    seen_identities.add(key)
-                    valid_unique_count += 1
+            # Pre-flight CSV Quality & Readiness Audit (O(n) single pass)
+            audit = CSVEngine.audit_contacts(contacts)
+            duplicates_list = audit["exact_duplicates"]
+            valid_unique_count = audit["unique_count"]
 
             self.csv_duplicate_contacts = duplicates_list
-            dup_count = len(duplicates_list)
+            dup_count = audit["exact_duplicate_count"]
             self.stat_dup_contacts_var.set(str(dup_count))
             self.stat_dup_detail_var.set(f"{dup_count} in CSV")
             self.stat_ready_contacts_var.set(str(valid_unique_count))
@@ -1046,6 +1032,21 @@ class AgilicoImporterApp:
                 f"CSV Analyzed: {total_contacts} total contacts loaded ({valid_unique_count} unique, {dup_count} duplicates in CSV). Est. Duration: {self._format_time_hms(eta_seconds)}.",
                 level="INFO",
             )
+            if audit["missing_number_rows"]:
+                self.log(
+                    f"Pre-flight Audit: {len(audit['missing_number_rows'])} contact(s) have no phone number (rows: {audit['missing_number_rows'][:10]}).",
+                    level="WARNING",
+                )
+            if audit["invalid_number_rows"]:
+                self.log(
+                    f"Pre-flight Audit: {len(audit['invalid_number_rows'])} contact(s) have unusually short/invalid phone numbers (rows: {audit['invalid_number_rows'][:10]}).",
+                    level="WARNING",
+                )
+            if audit["duplicate_display_name_rows"]:
+                self.log(
+                    f"Pre-flight Audit: {len(audit['duplicate_display_name_rows'])} duplicate Display Name(s) detected; portal may skip or reject collisions.",
+                    level="WARNING",
+                )
             self.status_detail_var.set(f"Loaded {total_contacts} contacts ({valid_unique_count} unique). Ready.")
         except Exception as ex:
             self.log(f"Error analyzing CSV file: {ex}", level="ERROR")
@@ -1999,28 +2000,21 @@ class AgilicoImporterApp:
         return False
 
     def _find_save_button(self):
-        for xpath in SAVE_BUTTON_XPATHS:
+        return self._find_non_nav_element(SAVE_BUTTON_XPATHS)
+
+    def _find_modal_save_button(self):
+        btn = self._find_non_nav_element(MODAL_SAVE_BUTTON_XPATHS)
+        return btn if btn is not None else self._find_save_button()
+
+    def _find_non_nav_element(self, xpaths):
+        for xpath in xpaths:
             try:
-                elements = self.driver.find_elements(By.XPATH, xpath)
-                for el in elements:
-                    if el.is_displayed() and el.is_enabled():
-                        if not self._is_back_or_nav_element(el):
-                            return el
+                for el in self.driver.find_elements(By.XPATH, xpath):
+                    if el.is_displayed() and el.is_enabled() and not self._is_back_or_nav_element(el):
+                        return el
             except Exception:
                 continue
         return None
-
-    def _find_modal_save_button(self):
-        for xpath in MODAL_SAVE_BUTTON_XPATHS:
-            try:
-                elements = self.driver.find_elements(By.XPATH, xpath)
-                for el in elements:
-                    if el.is_displayed() and el.is_enabled():
-                        if not self._is_back_or_nav_element(el):
-                            return el
-            except Exception:
-                continue
-        return self._find_save_button()
 
     def _wait_for_modal_backdrop_gone(self, timeout: float = 6.0):
         try:
@@ -2272,15 +2266,7 @@ class AgilicoImporterApp:
         self._sleep(0.2)
 
     def _find_contacts_search_box(self):
-        for sx in SEARCH_BOX_XPATHS:
-            try:
-                elems = self.driver.find_elements(By.XPATH, sx)
-                for el in elems:
-                    if el.is_displayed() and el.is_enabled():
-                        return el
-            except Exception:
-                continue
-        return None
+        return BrowserEngine.find_first_visible(self.driver, SEARCH_BOX_XPATHS)
 
     def _search_portal_for_contact(self, contact: dict) -> bool:
         """Searches portal contact table for a specific contact using filter search and row scanning."""
@@ -2602,9 +2588,12 @@ class AgilicoImporterApp:
             fail_count = 0
             halted_by_validation = False
             PER_CONTACT_TIMEOUT = 180
+            seen_run_keys: set[tuple[str, str, str, str]] = set()
+            avg_contact_sec = 15.0
 
             # Step 7: Loop through each contact with auto-retry
             for idx, contact in enumerate(contacts_to_import, start=1):
+                contact_loop_start = time.time()
                 self._check_stop()
                 self._verify_session_alive()
                 self._check_stop()
@@ -2619,7 +2608,7 @@ class AgilicoImporterApp:
                 rem = len(contacts_to_import) - idx
                 self._ui_set(self.stat_remaining_contacts_var, str(max(0, rem)))
                 self._ui_set(self.stat_remaining_sub_var, f"{idx} / {len(contacts_to_import)} processed")
-                self._ui_set(self.eta_time_var, self._format_time_hms(max(0, rem) * 15))
+                self._ui_set(self.eta_time_var, self._format_time_hms(max(0, rem) * avg_contact_sec))
 
                 self._check_stop()
                 self.log(
@@ -2629,8 +2618,13 @@ class AgilicoImporterApp:
                     level="INFO",
                 )
 
-                # Pre-check: Is contact already present on customer portal?
-                if self._check_contact_exists_on_portal(contact, contacts_url):
+                # Fast O(1) in-memory duplicate check before hitting the portal search box
+                run_key = CSVEngine.contact_identity_key(contact)
+                is_in_run_dup = run_key in seen_run_keys
+                seen_run_keys.add(run_key)
+
+                # Pre-check: Is contact already present on customer portal (or duplicated in this run)?
+                if is_in_run_dup or self._check_contact_exists_on_portal(contact, contacts_url):
                     self._check_stop()
                     skipped_record = {
                         "row_num": contact.get("row_num", idx),
@@ -2794,11 +2788,7 @@ class AgilicoImporterApp:
                                 self._sleep(max(0.4, pacing_delay * 0.2))
                                 self._check_stop()
 
-                                clean_num = RE_CLEAN_PHONE.sub("", phone_number)
-                                if clean_num.startswith("07") or phone_number.startswith(("+447", "447", "00447")):
-                                    set_target_type = "Mobile"
-                                else:
-                                    set_target_type = "Work"
+                                set_target_type = classify_phone_number(phone_number)
 
                                 self.log(f"Selecting dropdown type '{set_target_type}'...", level="INFO")
                                 selected = self._select_type_dropdown(self.driver, wait, set_target_type)
@@ -2858,10 +2848,12 @@ class AgilicoImporterApp:
                         success_count += 1
                         contact_completed = True
                         self._last_verified_idx = idx
+                        elapsed_this = max(1.0, time.time() - contact_loop_start)
+                        avg_contact_sec = (avg_contact_sec * 0.7) + (elapsed_this * 0.3)
                         rem = len(contacts_to_import) - idx
                         self._ui_set(self.stat_remaining_contacts_var, str(max(0, rem)))
                         self._ui_set(self.stat_remaining_sub_var, f"{idx} / {len(contacts_to_import)} processed")
-                        self._ui_set(self.eta_time_var, self._format_time_hms(max(0, rem) * 15))
+                        self._ui_set(self.eta_time_var, self._format_time_hms(max(0, rem) * avg_contact_sec))
                         self.log(f"Successfully completed and verified contact {idx}/{len(contacts_to_import)}: {contact['display_name']}", level="SUCCESS")
 
                         if idx < len(contacts_to_import):
@@ -2919,6 +2911,23 @@ class AgilicoImporterApp:
                     self._ui_set(self.stat_dup_detail_var, f"{len(skipped_contacts)} skipped on portal")
                     self.log(f"Skipped Contacts: {len(skipped_contacts)} contact(s) already existed on portal and were skipped.", level="INFO")
                     self._export_skipped_contacts(skipped_contacts, csv_path)
+
+                summary_path = CSVEngine.export_import_summary(
+                    {
+                        "timestamp_utc": datetime.utcnow().isoformat() + "Z",
+                        "csv_path": csv_path,
+                        "total_processed": len(contacts_to_import),
+                        "added": success_count,
+                        "skipped": len(skipped_contacts),
+                        "failed": fail_count,
+                        "missing_reconciliation": len(missing_all),
+                        "elapsed": final_elapsed,
+                        "test_run": is_test_run,
+                    },
+                    csv_path,
+                )
+                if summary_path:
+                    self.log(f"Exported import audit summary to: {summary_path}", level="INFO")
 
                 if not missing_all:
                     added_count = len(contacts_to_import) - len(skipped_contacts)

@@ -6,7 +6,7 @@ Phone Number Normalization and Input Sanitization Utilities.
 
 from typing import Any
 
-from constants import RE_CSV_INJECTION, RE_DIGITS, RE_EXCEL_FLOAT
+from constants import RE_CLEAN_PHONE, RE_CSV_INJECTION, RE_DIGITS, RE_EXCEL_FLOAT
 
 
 def clean_string(val: Any) -> str:
@@ -85,3 +85,22 @@ def normalize_phone_number(val: str | None) -> str:
         return clean_digits
 
     return s
+
+
+def classify_phone_number(phone_number: str | None) -> str:
+    """Classifies a normalized phone number as 'Mobile' or 'Work' for portal dropdown selection."""
+    if not phone_number:
+        return "Work"
+    s = str(phone_number).strip()
+    clean_num = RE_CLEAN_PHONE.sub("", s)
+    if clean_num.startswith("07") or s.startswith(("+447", "447", "00447")):
+        return "Mobile"
+    return "Work"
+
+
+def is_valid_phone_number(phone_number: str | None) -> bool:
+    """Returns True if the phone number contains at least 7 dialable digits (or valid short internal ext >= 3 digits)."""
+    if not phone_number:
+        return False
+    digits = "".join(RE_DIGITS.findall(str(phone_number)))
+    return len(digits) >= 7 or (3 <= len(digits) <= 6 and str(phone_number).strip().isdigit())
