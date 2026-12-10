@@ -1,3 +1,19 @@
+# agilico-contact-importer
+
+## What it is
+Agilico Contact Importer is a Python utility for importing contact data into Agilico/Perfex CRM workflows.
+
+## What it does
+- Reads contact/source data and prepares it for CRM import.
+- Provides a scriptable import flow (`app.py`) for repeatable contact ingestion.
+- Uses Python dependencies listed in `requirements.txt`.
+
+## How it's used
+- Create a Python environment and install deps: `pip install -r requirements.txt`.
+- Configure the source data/CRM settings required by `app.py` (see script/config in repo).
+- Run `python app.py` to perform the import.
+
+## Notes
 # Agilico Contact Importer - Lite
 
 A safeguarded standalone Windows desktop application built with Python and Tkinter that uses Selenium browser automation to import contacts in batch into the Agilico Customer Portal from CSV files.
