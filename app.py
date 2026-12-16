@@ -1823,6 +1823,8 @@ class AgilicoImporterApp:
                         driver.quit()
                     except Exception:
                         pass
+                    if self.driver is driver:
+                        self.driver = None
                 self.driver = None
             self.root.after(0, lambda: self._set_ui_state(False))
 
