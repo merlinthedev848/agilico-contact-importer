@@ -28,6 +28,27 @@ class BrowserEngine:
     """Manages WebDriver lifecycle, anti-throttling options, and resilient DOM operations."""
 
     @staticmethod
+    def _configure_chromium_options(opts, is_headless: bool):
+        """Applies shared anti-throttling and Lock-Safe flags to Chrome/Edge options."""
+        opts.add_argument("--start-maximized")
+        opts.add_argument("--window-size=1920,1080")
+        opts.add_argument("--disable-notifications")
+        opts.add_argument("--disable-popup-blocking")
+        opts.add_argument("--remote-allow-origins=*")
+        opts.add_argument("--ignore-certificate-errors")
+        # Anti-throttling & Lock-Safe flags: prevents Windows Lock Screen (Win+L) occlusion throttling
+        opts.add_argument("--disable-background-timer-throttling")
+        opts.add_argument("--disable-backgrounding-occluded-windows")
+        opts.add_argument("--disable-renderer-backgrounding")
+        opts.add_argument("--disable-features=CalculateNativeWinOcclusion")
+        opts.add_argument("--disable-blink-features=AutomationControlled")
+        opts.add_experimental_option("excludeSwitches", ["enable-automation"])
+        opts.add_experimental_option("useAutomationExtension", False)
+        if is_headless:
+            opts.add_argument("--headless=new")
+            opts.add_argument("--disable-gpu")
+
+    @staticmethod
     def create_driver(browser_choice: str, logger: Callable[[str, str], None] | None = None) -> tuple[webdriver.Remote, str]:
         """
         Creates and configures a WebDriver instance with Lock-Safe Anti-Throttling flags.
@@ -42,46 +63,14 @@ class BrowserEngine:
 
         def try_edge():
             opts = EdgeOptions()
-            opts.add_argument("--start-maximized")
-            opts.add_argument("--window-size=1920,1080")
-            opts.add_argument("--disable-notifications")
-            opts.add_argument("--disable-popup-blocking")
-            opts.add_argument("--remote-allow-origins=*")
-            opts.add_argument("--ignore-certificate-errors")
-            # Anti-throttling & Lock-Safe flags: prevents Windows Lock Screen (Win+L) occlusion throttling
-            opts.add_argument("--disable-background-timer-throttling")
-            opts.add_argument("--disable-backgrounding-occluded-windows")
-            opts.add_argument("--disable-renderer-backgrounding")
-            opts.add_argument("--disable-features=CalculateNativeWinOcclusion")
-            opts.add_argument("--disable-blink-features=AutomationControlled")
-            opts.add_experimental_option("excludeSwitches", ["enable-automation"])
-            opts.add_experimental_option("useAutomationExtension", False)
-            if is_headless:
-                opts.add_argument("--headless=new")
-                opts.add_argument("--disable-gpu")
+            BrowserEngine._configure_chromium_options(opts, is_headless)
             driver = webdriver.Edge(options=opts)
             name = "Microsoft Edge" + (" (Headless / Lock-Safe)" if is_headless else "")
             return driver, name
 
         def try_chrome():
             opts = ChromeOptions()
-            opts.add_argument("--start-maximized")
-            opts.add_argument("--window-size=1920,1080")
-            opts.add_argument("--disable-notifications")
-            opts.add_argument("--disable-popup-blocking")
-            opts.add_argument("--remote-allow-origins=*")
-            opts.add_argument("--ignore-certificate-errors")
-            # Anti-throttling & Lock-Safe flags
-            opts.add_argument("--disable-background-timer-throttling")
-            opts.add_argument("--disable-backgrounding-occluded-windows")
-            opts.add_argument("--disable-renderer-backgrounding")
-            opts.add_argument("--disable-features=CalculateNativeWinOcclusion")
-            opts.add_argument("--disable-blink-features=AutomationControlled")
-            opts.add_experimental_option("excludeSwitches", ["enable-automation"])
-            opts.add_experimental_option("useAutomationExtension", False)
-            if is_headless:
-                opts.add_argument("--headless=new")
-                opts.add_argument("--disable-gpu")
+            BrowserEngine._configure_chromium_options(opts, is_headless)
             driver = webdriver.Chrome(options=opts)
             name = "Google Chrome" + (" (Headless / Lock-Safe)" if is_headless else "")
             return driver, name
@@ -104,17 +93,20 @@ class BrowserEngine:
             try:
                 return try_edge()
             except Exception as e:
-                _log(f"Microsoft Edge launch issue ({str(e).splitlines()[0]}). Trying fallback browsers...", "WARNING")
+                err_line = str(e).splitlines()[0] if str(e) else type(e).__name__
+                _log(f"Microsoft Edge launch issue ({err_line}). Trying fallback browsers...", "WARNING")
         elif "chrome" in b_lower and "auto" not in b_lower:
             try:
                 return try_chrome()
             except Exception as e:
-                _log(f"Google Chrome launch issue ({str(e).splitlines()[0]}). Trying fallback browsers...", "WARNING")
+                err_line = str(e).splitlines()[0] if str(e) else type(e).__name__
+                _log(f"Google Chrome launch issue ({err_line}). Trying fallback browsers...", "WARNING")
         elif "firefox" in b_lower and "auto" not in b_lower:
             try:
                 return try_firefox()
             except Exception as e:
-                _log(f"Mozilla Firefox launch issue ({str(e).splitlines()[0]}). Trying fallback browsers...", "WARNING")
+                err_line = str(e).splitlines()[0] if str(e) else type(e).__name__
+                _log(f"Mozilla Firefox launch issue ({err_line}). Trying fallback browsers...", "WARNING")
 
         attempts = [
             ("Microsoft Edge", try_edge),
@@ -130,7 +122,8 @@ class BrowserEngine:
                 return driver, b_name
             except Exception as ex:
                 last_err = ex
-                _log(f"{name} not available or failed to start: {str(ex).splitlines()[0]}", "MUTED")
+                err_line = str(ex).splitlines()[0] if str(ex) else type(ex).__name__
+                _log(f"{name} not available or failed to start: {err_line}", "MUTED")
 
         raise WebDriverException(f"Could not find or launch any supported browser (Edge, Chrome, Firefox). Last error: {last_err}")
 
@@ -218,6 +211,21 @@ class BrowserEngine:
             time.sleep(0.03)
         except Exception:
             pass
+
+    @staticmethod
+    def find_first_visible(driver, xpaths: tuple[str, ...]):
+        """Returns the first displayed and enabled element matching any XPath in order."""
+        if not driver:
+            return None
+        for xp in xpaths:
+            try:
+                elems = driver.find_elements(By.XPATH, xp)
+                for el in elems:
+                    if el.is_displayed() and el.is_enabled():
+                        return el
+            except Exception:
+                continue
+        return None
 
     @staticmethod
     def is_back_or_nav_element(el) -> bool:

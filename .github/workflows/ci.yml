@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - audit/2026-11
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile check
+        run: find . -name '*.py' -not -path './.venv/*' -print0 | xargs -0 python -m py_compile
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
